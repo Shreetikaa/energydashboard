@@ -1,0 +1,531 @@
+
+import streamlit as st
+import pandas as pd
+import numpy as np
+import plotly.express as px
+from pathlib import Path
+
+# ==========================================
+# 1. PAGE CONFIGURATION
+# ==========================================
+
+st.set_page_config(
+    page_title="Global Energy Analytics",
+    page_icon="⚡",
+    layout="wide",
+    initial_sidebar_state="expanded"
+)
+
+# ==========================================
+# 2. CUSTOM DASHBOARD DESIGN
+# ==========================================
+
+st.markdown("""
+<style>
+    .stApp {
+        background-color: #f5f7fb;
+    }
+
+    [data-testid="stMetric"] {
+        background-color: white;
+        padding: 20px;
+        border-radius: 12px;
+        border: 1px solid #e5e7eb;
+    }
+
+    h1 {
+        color: #172554;
+    }
+
+    h2, h3 {
+        color: #1e3a8a;
+    }
+
+    section[data-testid="stSidebar"] {
+        background-color: #ffffff;
+    }
+</style>
+""", unsafe_allow_html=True)
+
+# ==========================================
+# 3. LOAD DATASET
+# ==========================================
+
+@st.cache_data
+def load_data(file):
+    df = pd.read_csv(file, low_memory=False)
+
+    required_columns = [
+        "country",
+        "year",
+        "total_energy_per_capita_kwh",
+        "electricity_demand_per_capita_kwh"
+    ]
+
+    missing = [
+        col for col in required_columns
+        if col not in df.columns
+    ]
+
+    if missing:
+        raise ValueError(
+            f"Missing required columns: {missing}"
+        )
+
+    numeric_columns = [
+        "year",
+        "total_energy_per_capita_kwh",
+        "electricity_demand_per_capita_kwh",
+        "population",
+        "total_energy_twh",
+        "renewables_energy_share_pct",
+        "fossil_fuels_energy_share_pct"
+    ]
+
+    for col in numeric_columns:
+        if col in df.columns:
+            df[col] = pd.to_numeric(
+                df[col], errors="coerce"
+            )
+
+    df["country"] = df["country"].astype("string").str.strip()
+
+    df = df.dropna(subset=["country", "year"])
+
+    df = df.drop_duplicates(
+        subset=["country", "year"]
+    )
+
+    df["year"] = df["year"].astype(int)
+
+    return df
+
+
+# Look for CSV beside app.py
+csv_path = Path(__file__).parent / "owid_energy.csv"
+
+# ==========================================
+# 4. SIDEBAR
+# ==========================================
+
+st.sidebar.title("⚡ Energy Analytics")
+
+st.sidebar.write(
+    "Explore global energy consumption "
+    "and electricity demand."
+)
+
+uploaded_file = st.sidebar.file_uploader(
+    "Upload energy dataset",
+    type=["csv"]
+)
+
+data_source = uploaded_file if uploaded_file else (
+    csv_path if csv_path.exists() else None
+)
+
+if data_source is None:
+    st.title("Global Energy Analytics Dashboard")
+    st.info(
+        "Please place owid_energy.csv in the same folder "
+        "as app.py or upload it using the sidebar."
+    )
+    st.stop()
+
+try:
+    df = load_data(data_source)
+except Exception as error:
+    st.error(f"Unable to load dataset: {error}")
+    st.stop()
+
+
+# ==========================================
+# 5. SIDEBAR FILTERS
+# ==========================================
+
+st.sidebar.divider()
+st.sidebar.subheader("Dashboard Filters")
+
+min_year = int(df["year"].min())
+max_year = int(df["year"].max())
+
+year_range = st.sidebar.slider(
+    "Select year range",
+    min_value=min_year,
+    max_value=max_year,
+    value=(max(min_year, max_year - 20), max_year)
+)
+
+countries = sorted(
+    df["country"].dropna().unique().tolist()
+)
+
+default_countries = [
+    country for country in
+    ["World", "Asia", "Europe"]
+    if country in countries
+]
+
+selected_countries = st.sidebar.multiselect(
+    "Select countries or regions",
+    countries,
+    default=default_countries
+)
+
+# ==========================================
+# 6. FILTER DATA
+# ==========================================
+
+filtered_df = df[
+    df["year"].between(
+        year_range[0],
+        year_range[1]
+    )
+].copy()
+
+if selected_countries:
+    filtered_df = filtered_df[
+        filtered_df["country"].isin(
+            selected_countries
+        )
+    ]
+
+if filtered_df.empty:
+    st.warning("No data available for these filters.")
+    st.stop()
+
+latest_year = int(filtered_df["year"].max())
+
+latest_data = filtered_df[
+    filtered_df["year"] == latest_year
+].copy()
+
+energy_col = "total_energy_per_capita_kwh"
+electricity_col = "electricity_demand_per_capita_kwh"
+
+energy_data = latest_data.dropna(
+    subset=[energy_col]
+)
+
+complete_data = latest_data.dropna(
+    subset=[energy_col, electricity_col]
+)
+
+# ==========================================
+# 7. DASHBOARD HEADER
+# ==========================================
+
+st.title("⚡ Global Energy Analytics Dashboard")
+
+st.markdown(
+    "An interactive dashboard for exploring global "
+    "energy consumption, electricity demand, and "
+    "energy trends over time."
+)
+
+st.caption(
+    f"Selected period: {year_range[0]}–{year_range[1]} "
+    f"| Latest comparison year: {latest_year}"
+)
+
+st.divider()
+
+# ==========================================
+# 8. KPI CARDS
+# ==========================================
+
+st.subheader("Key Performance Indicators")
+
+col1, col2, col3, col4 = st.columns(4)
+
+col1.metric(
+    "Countries / Regions",
+    f"{energy_data['country'].nunique():,}"
+)
+
+if not energy_data.empty:
+
+    col2.metric(
+        "Median Energy Per Capita",
+        f"{energy_data[energy_col].median():,.0f} kWh"
+    )
+
+    col3.metric(
+        "Average Energy Per Capita",
+        f"{energy_data[energy_col].mean():,.0f} kWh"
+    )
+
+else:
+    col2.metric("Median Energy Per Capita", "N/A")
+    col3.metric("Average Energy Per Capita", "N/A")
+
+correlation = (
+    complete_data[energy_col].corr(
+        complete_data[electricity_col]
+    )
+    if len(complete_data) > 1
+    else np.nan
+)
+
+col4.metric(
+    "Energy / Electricity Correlation",
+    f"{correlation:.2f}"
+    if pd.notna(correlation)
+    else "N/A"
+)
+
+st.divider()
+
+# ==========================================
+# 9. DASHBOARD TABS
+# ==========================================
+
+overview, comparison, trends, explorer = st.tabs([
+    "📊 Overview",
+    "🌍 Country Comparison",
+    "📈 Trends Over Time",
+    "📋 Data Explorer"
+])
+
+# ==========================================
+# 10. OVERVIEW TAB
+# ==========================================
+
+with overview:
+
+    col1, col2 = st.columns(2)
+
+    # HISTOGRAM
+    with col1:
+
+        st.subheader(
+            "Energy Consumption Distribution"
+        )
+
+        if not energy_data.empty:
+
+            fig1 = px.histogram(
+                energy_data,
+                x=energy_col,
+                nbins=30,
+                title="Energy Consumption Per Capita",
+                labels={
+                    energy_col: "Energy Per Capita (kWh)"
+                },
+                color_discrete_sequence=["#2563eb"]
+            )
+
+            fig1.update_layout(
+                template="plotly_white",
+                height=400
+            )
+
+            st.plotly_chart(
+                fig1,
+                use_container_width=True
+            )
+
+        else:
+            st.info("No energy data available.")
+
+    # SCATTER PLOT
+    with col2:
+
+        st.subheader(
+            "Energy vs Electricity Demand"
+        )
+
+        if not complete_data.empty:
+
+            fig2 = px.scatter(
+                complete_data,
+                x=energy_col,
+                y=electricity_col,
+                hover_name="country",
+                trendline="ols",
+                title="Energy Consumption vs Electricity Demand",
+                labels={
+                    energy_col: "Energy Per Capita (kWh)",
+                    electricity_col:
+                        "Electricity Demand Per Capita (kWh)"
+                },
+                color_discrete_sequence=["#0f766e"]
+            )
+
+            fig2.update_layout(
+                template="plotly_white",
+                height=400
+            )
+
+            st.plotly_chart(
+                fig2,
+                use_container_width=True
+            )
+
+        else:
+            st.info("Not enough complete data for this chart.")
+
+
+# ==========================================
+# 11. COUNTRY COMPARISON TAB
+# ==========================================
+
+with comparison:
+
+    st.subheader(
+        f"Top Countries / Regions by Energy Consumption ({latest_year})"
+    )
+
+    comparison_data = (
+        energy_data
+        .nlargest(20, energy_col)
+        .sort_values(energy_col)
+    )
+
+    if not comparison_data.empty:
+
+        fig3 = px.bar(
+            comparison_data,
+            x=energy_col,
+            y="country",
+            orientation="h",
+            color=energy_col,
+            color_continuous_scale="Blues",
+            labels={
+                energy_col: "Energy Per Capita (kWh)",
+                "country": "Country / Region"
+            }
+        )
+
+        fig3.update_layout(
+            template="plotly_white",
+            height=600,
+            coloraxis_showscale=False
+        )
+
+        st.plotly_chart(
+            fig3,
+            use_container_width=True
+        )
+
+    else:
+        st.info("No comparison data available.")
+
+
+# ==========================================
+# 12. TRENDS TAB
+# ==========================================
+
+with trends:
+
+    st.subheader("Energy Trends Over Time")
+
+    trend_data = (
+        filtered_df
+        .groupby("year")[
+            [energy_col, electricity_col]
+        ]
+        .mean()
+        .reset_index()
+    )
+
+    trend_long = trend_data.melt(
+        id_vars="year",
+        var_name="Metric",
+        value_name="Average kWh Per Capita"
+    )
+
+    trend_long["Metric"] = trend_long["Metric"].replace({
+        energy_col: "Total Energy Per Capita",
+        electricity_col: "Electricity Demand Per Capita"
+    })
+
+    fig4 = px.line(
+        trend_long,
+        x="year",
+        y="Average kWh Per Capita",
+        color="Metric",
+        markers=True,
+        title="Average Energy and Electricity Trends"
+    )
+
+    fig4.update_layout(
+        template="plotly_white",
+        height=500
+    )
+
+    st.plotly_chart(
+        fig4,
+        use_container_width=True
+    )
+
+    st.caption(
+        "Yearly averages use available observations. "
+        "The number of countries with data may vary by year."
+    )
+
+
+# ==========================================
+# 13. DATA EXPLORER TAB
+# ==========================================
+
+with explorer:
+
+    st.subheader("Explore Filtered Dataset")
+
+    preferred_columns = [
+        "country",
+        "year",
+        "population",
+        "total_energy_per_capita_kwh",
+        "electricity_demand_per_capita_kwh",
+        "total_energy_twh",
+        "renewables_energy_share_pct",
+        "fossil_fuels_energy_share_pct"
+    ]
+
+    display_columns = [
+        col for col in preferred_columns
+        if col in filtered_df.columns
+    ]
+
+    st.dataframe(
+        filtered_df[display_columns].sort_values(
+            ["year", "country"],
+            ascending=[False, True]
+        ),
+        use_container_width=True,
+        height=500
+    )
+
+    csv = filtered_df[
+        display_columns
+    ].to_csv(index=False).encode("utf-8")
+
+    st.download_button(
+        label="⬇ Download Filtered Dataset",
+        data=csv,
+        file_name="filtered_energy_data.csv",
+        mime="text/csv"
+    )
+
+
+# ==========================================
+# 14. FOOTER
+# ==========================================
+
+st.sidebar.divider()
+
+st.sidebar.caption(
+    "Dataset: Our World in Data"
+)
+
+st.caption(
+    "Global Energy Analytics | Developed using "
+    "Python, Streamlit, Pandas and Plotly."
+)
+
+st.caption(
+    "Note: Missing values are excluded from relevant "
+    "calculations rather than being treated as zero."
+)
